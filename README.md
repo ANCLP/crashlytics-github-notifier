@@ -58,7 +58,7 @@ GITHUB_REPO=your-github-repo \
 
 Multi-arch images (`linux/amd64`, `linux/arm64`) are built via `.github/workflows/docker-publish.yml`:
 - **GHCR:** `ghcr.io/anclp/crashlytics-github-notifier:latest`
-- **Docker Hub:** `docker.io/devjayaditya/crashlytics-github-notifier:latest` (or `vars.DOCKERHUB_USERNAME` when configured)
+- **Docker Hub:** `docker.io/anclp/crashlytics-github-notifier:latest` (or `vars.DOCKERHUB_USERNAME` when configured)
 
 Run locally:
 ```bash
@@ -80,7 +80,7 @@ The workflow in `.github/workflows/docker-publish.yml` automatically:
 
 Optional repository settings in GitHub **Settings -> Secrets and variables -> Actions**:
 - **Secret:** `DOCKERHUB_TOKEN` — Docker Hub access token (if omitted, publishes to GHCR only).
-- **Variable:** `DOCKERHUB_USERNAME` — Docker Hub namespace (defaults to `devjayaditya`).
+- **Variable:** `DOCKERHUB_USERNAME` — Docker Hub namespace (defaults to `anclp`).
 
 ---
 

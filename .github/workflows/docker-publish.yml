@@ -138,14 +138,14 @@ jobs:
         if: env.DOCKERHUB_TOKEN != ''
         uses: docker/login-action@v3
         with:
-          username: ${{ vars.DOCKERHUB_USERNAME || 'devjayaditya' }}
+          username: ${{ vars.DOCKERHUB_USERNAME || 'anclp' }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Determine target image repositories
         id: registries
         env:
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-          DOCKERHUB_USER: ${{ vars.DOCKERHUB_USERNAME || 'devjayaditya' }}
+          DOCKERHUB_USER: ${{ vars.DOCKERHUB_USERNAME || 'anclp' }}
           GHCR_REPO: ${{ steps.resolve.outputs.ghcr_repo }}
         run: |
           set -euo pipefail
