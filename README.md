@@ -1,6 +1,6 @@
 # Firebase Crashlytics to GitHub Issue Notifier
 
-Go (`1.22+`) Google Cloud Run function (2nd gen) and container image that listens to Firebase Crashlytics Alerts via Eventarc (`google.firebase.firebasealerts.alerts.v1.published`) and opens deduplicated GitHub issues.
+Go (`1.27+`) Google Cloud Run function (2nd gen) and container image that listens to Firebase Crashlytics Alerts via Eventarc (`google.firebase.firebasealerts.alerts.v1.published`) and opens deduplicated GitHub issues.
 
 ## Features
 - **Deduplicated issue tracking:** Formats titles as `[Crashlytics] <title>` (omitting `appVersion`) and searches open GitHub issues (`is:issue is:open in:title:"..."`) for an exact case-insensitive match before creating a new issue.
