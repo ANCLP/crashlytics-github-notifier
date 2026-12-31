@@ -411,12 +411,67 @@ func TestLoadConfigFromEnv_CustomLabels(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	want := []string{"crashlytics", "high-priority", "android"}
-	if len(cfg.Labels) != len(want) {
+	if got := cfg.Labels; len(got) != len(want) {
 		t.Fatalf("labels = %v, want %v", cfg.Labels, want)
 	}
 	for i := range want {
 		if cfg.Labels[i] != want[i] {
 			t.Errorf("labels[%d] = %q, want %q", i, cfg.Labels[i], want[i])
 		}
+	}
+}
+
+func TestHandleCrashlyticsAlert_PubSubWrappedPayload(t *testing.T) {
+	var createdTitle string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			_ = json.NewEncoder(w).Encode(GitHubSearchResponse{})
+		case http.MethodPost:
+			var req CreateIssueRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatalf("decode create body: %v", err)
+			}
+			createdTitle = req.Title
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(GitHubIssue{Number: 99})
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("GITHUB_OWNER", "example-org")
+	t.Setenv("GITHUB_REPO", "example-app")
+	t.Setenv("GITHUB_TOKEN", "tok")
+	t.Setenv("GITHUB_API_BASE_URL", srv.URL)
+
+	rawAlert, err := json.Marshal(FirebaseAlertData{
+		Payload: CrashlyticsPayload{
+			Issue: CrashlyticsIssue{
+				ID:         "ps-1",
+				Title:      "PubSubWrappedCrash",
+				Subtitle:   "Worker.kt:12",
+				AppVersion: "1.2.3",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal inner alert: %v", err)
+	}
+
+	ev := cloudevents.NewEvent()
+	ev.SetID("24253476510751780")
+	ev.SetSource("//pubsub.googleapis.com/projects/test/topics/t")
+	ev.SetType("google.cloud.pubsub.topic.v1.messagePublished")
+	_ = ev.SetData(cloudevents.ApplicationJSON, map[string]any{
+		"message": map[string]any{
+			"data": rawAlert,
+		},
+	})
+
+	if err := HandleCrashlyticsAlert(context.Background(), ev); err != nil {
+		t.Fatalf("HandleCrashlyticsAlert failed on Pub/Sub-wrapped event: %v", err)
+	}
+	if createdTitle != "[Crashlytics] PubSubWrappedCrash" {
+		t.Errorf("createdTitle = %q, want %q", createdTitle, "[Crashlytics] PubSubWrappedCrash")
 	}
 }

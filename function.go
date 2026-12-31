@@ -2,6 +2,7 @@ package notifygit
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -30,9 +31,9 @@ func HandleCrashlyticsAlert(ctx context.Context, e event.Event) error {
 }
 
 func handleCrashlyticsAlert(ctx context.Context, e event.Event, cfg Config, ghClient *GitHubClient) error {
-	var alertData FirebaseAlertData
-	if err := e.DataAs(&alertData); err != nil {
-		return fmt.Errorf("parse Firebase alert CloudEvent data: %w", err)
+	alertData, err := parseFirebaseAlertData(e)
+	if err != nil {
+		return err
 	}
 
 	issue := alertData.Payload.Issue
@@ -73,6 +74,43 @@ func handleCrashlyticsAlert(ctx context.Context, e event.Event, cfg Config, ghCl
 		"repo", cfg.GitHubOwner+"/"+cfg.GitHubRepo,
 	)
 	return nil
+}
+
+// parseFirebaseAlertData extracts FirebaseAlertData from direct Firebase Alerts CloudEvents
+// as well as Pub/Sub-wrapped CloudEvents (data.message.data) when delivered via CE_PUBSUB_BINDING.
+func parseFirebaseAlertData(e event.Event) (FirebaseAlertData, error) {
+	var alertData FirebaseAlertData
+	if err := e.DataAs(&alertData); err != nil {
+		return FirebaseAlertData{}, fmt.Errorf("parse Firebase alert CloudEvent data: %w", err)
+	}
+	if strings.TrimSpace(alertData.Payload.Issue.Title) != "" {
+		return alertData, nil
+	}
+
+	var pubsubWrapper struct {
+		Message struct {
+			Data []byte `json:"data"`
+		} `json:"message"`
+	}
+	if err := e.DataAs(&pubsubWrapper); err == nil && len(pubsubWrapper.Message.Data) > 0 {
+		if err := json.Unmarshal(pubsubWrapper.Message.Data, &alertData); err != nil {
+			return FirebaseAlertData{}, fmt.Errorf("parse Pub/Sub-wrapped Firebase alert data: %w", err)
+		}
+		if strings.TrimSpace(alertData.Payload.Issue.Title) != "" {
+			return alertData, nil
+		}
+
+		// Handle full CloudEvent JSON serialized inside Pub/Sub message.data
+		var nestedCE struct {
+			Data FirebaseAlertData `json:"data"`
+		}
+		if err := json.Unmarshal(pubsubWrapper.Message.Data, &nestedCE); err == nil &&
+			strings.TrimSpace(nestedCE.Data.Payload.Issue.Title) != "" {
+			return nestedCE.Data, nil
+		}
+	}
+
+	return alertData, nil
 }
 
 // formatIssueTitle constructs `[Crashlytics] <title>` without appVersion so identical crashes

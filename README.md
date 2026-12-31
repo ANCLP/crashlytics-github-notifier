@@ -18,9 +18,11 @@ Go (`1.27+`) Google Cloud Run function (2nd gen) and container image that listen
        cloudfunctions.googleapis.com \
        run.googleapis.com \
        cloudbuild.googleapis.com \
+       artifactregistry.googleapis.com \
        eventarc.googleapis.com \
+       eventarcpublishing.googleapis.com \
        secretmanager.googleapis.com \
-       firebasealerts.googleapis.com
+       firebase.googleapis.com
    ```
 
 2. Store a GitHub Personal Access Token (fine-grained PAT with **Issues: Read and write** on the target repository, or classic PAT with `repo`) in Secret Manager:
