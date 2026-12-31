@@ -1,0 +1,9 @@
+.git
+.github
+.gitignore
+.gcloudignore
+.env
+.env.*
+README.md
+deploy.sh
+*_test.go

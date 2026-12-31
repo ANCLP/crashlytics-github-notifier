@@ -1,0 +1,13 @@
+.gcloudignore
+.git
+.github
+.gitignore
+.dockerignore
+.env
+.env.*
+Dockerfile
+LICENSE
+README.md
+deploy.sh
+cmd/
+*_test.go

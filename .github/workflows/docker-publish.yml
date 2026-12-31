@@ -1,0 +1,182 @@
+name: Build, Test, and Publish Docker Images
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+    branches: ["main"]
+  schedule:
+    # Rebuild weekly to pick up upstream Go and distroless security updates
+    - cron: "0 0 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run unit tests with race detector
+        run: go test -v -race ./...
+
+      - name: Verify package and server binary build
+        run: go build ./... && go build ./cmd/server
+
+  smoke-test:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build local runtime image for smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: crashlytics-github-notifier:test
+
+      - name: Smoke test CloudEvent handling inside container
+        run: |
+          set -euo pipefail
+
+          # Start a tiny mock GitHub Search API on host port 18080
+          python3 - <<'EOF' &
+          import http.server, json
+          class Handler(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  self.send_response(200)
+                  self.send_header("Content-Type", "application/json")
+                  self.end_headers()
+                  self.wfile.write(json.dumps({
+                      "total_count": 1,
+                      "items": [{"number": 1, "title": "[Crashlytics] SmokeTestException", "state": "open"}]
+                  }).encode())
+              def log_message(self, *args):
+                  pass
+          http.server.HTTPServer(("127.0.0.1", 18080), Handler).serve_forever()
+          EOF
+          MOCK_PID=$!
+          trap 'kill "${MOCK_PID}" || true; docker rm -f notifier-smoke || true' EXIT
+
+          docker run -d --name notifier-smoke --network host \
+            -e PORT=18081 \
+            -e GITHUB_OWNER=example-org \
+            -e GITHUB_REPO=example-app \
+            -e GITHUB_TOKEN=smoke-test-token \
+            -e GITHUB_API_BASE_URL=http://127.0.0.1:18080 \
+            crashlytics-github-notifier:test
+
+          for _ in $(seq 1 20); do
+            if curl -s -o /dev/null http://127.0.0.1:18081/; then
+              break
+            fi
+            sleep 0.25
+          done
+
+          status=$(curl -s -o /tmp/smoke-resp.txt -w "%{http_code}" \
+            -X POST http://127.0.0.1:18081/ \
+            -H "Content-Type: application/json" \
+            -H "ce-specversion: 1.0" \
+            -H "ce-id: smoke-evt-1" \
+            -H "ce-source: //firebasealerts.googleapis.com/projects/smoke-test" \
+            -H "ce-type: google.firebase.firebasealerts.alerts.v1.published" \
+            -d '{"payload":{"issue":{"id":"smoke-1","title":"SmokeTestException","subtitle":"Main.kt:1","appVersion":"1.0.0"}}}')
+
+          echo "Container HTTP response status: ${status}"
+          docker logs notifier-smoke
+          test "${status}" -eq 200
+
+  publish:
+    needs: [test, smoke-test]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve lowercase GHCR repository
+        id: resolve
+        run: |
+          set -euo pipefail
+          owner=$(printf '%s' "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          echo "ghcr_repo=ghcr.io/${owner}/crashlytics-github-notifier" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub (when DOCKERHUB_TOKEN is configured)
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        if: env.DOCKERHUB_TOKEN != ''
+        uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME || 'devjayaditya' }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Determine target image repositories
+        id: registries
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_USER: ${{ vars.DOCKERHUB_USERNAME || 'devjayaditya' }}
+          GHCR_REPO: ${{ steps.resolve.outputs.ghcr_repo }}
+        run: |
+          set -euo pipefail
+          {
+            echo "images<<EOF"
+            echo "${GHCR_REPO}"
+            if [ -n "${DOCKERHUB_TOKEN}" ]; then
+              echo "docker.io/${DOCKERHUB_USER}/crashlytics-github-notifier"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.registries.outputs.images }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=ref,event=branch
+            type=sha,prefix=sha-
+
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=runtime
+          cache-to: type=gha,mode=max,scope=runtime
