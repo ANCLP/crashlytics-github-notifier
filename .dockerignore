@@ -6,4 +6,5 @@
 .env.*
 README.md
 deploy.sh
+deploy.ps1
 *_test.go

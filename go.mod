@@ -1,6 +1,6 @@
 module github.com/anclp/crashlytics-github-notifier
 
-go 1.22
+go 1.27
 
 require (
 	github.com/GoogleCloudPlatform/functions-framework-go v1.8.1

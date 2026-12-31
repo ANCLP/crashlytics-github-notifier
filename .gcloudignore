@@ -9,5 +9,6 @@ Dockerfile
 LICENSE
 README.md
 deploy.sh
+deploy.ps1
 cmd/
 *_test.go

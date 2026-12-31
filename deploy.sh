@@ -21,6 +21,7 @@ TRIGGER_LOCATION="${TRIGGER_LOCATION:-global}"
 ALERT_TYPE="${ALERT_TYPE:-crashlytics.newFatalIssue}"
 MEMORY="${MEMORY:-128Mi}"
 TIMEOUT="${TIMEOUT:-60s}"
+FORCE_REPLACE="${FORCE_REPLACE:-false}"
 
 # GitHub target & Secret Manager configuration
 GITHUB_OWNER="${GITHUB_OWNER:-}"
@@ -37,6 +38,47 @@ fi
 if [[ -z "${GITHUB_OWNER}" || -z "${GITHUB_REPO}" ]]; then
   echo "Error: GITHUB_OWNER and GITHUB_REPO must be set (via environment variables or an env file)." >&2
   exit 1
+fi
+
+cleanup_run_service_if_needed() {
+  local run_managed_by=""
+  if run_managed_by=$(gcloud run services describe "${FUNCTION_NAME}" \
+    --region="${REGION}" \
+    --project="${GCP_PROJECT}" \
+    --format="value(metadata.labels['goog-managed-by'])" 2>/dev/null); then
+    if [[ "${run_managed_by}" == "cloudfunctions" || "${FORCE_REPLACE}" == "true" ]]; then
+      echo "Removing existing Cloud Run service '${FUNCTION_NAME}' (managed-by='${run_managed_by:-manual}') before redeploy..."
+      gcloud run services delete "${FUNCTION_NAME}" \
+        --region="${REGION}" \
+        --project="${GCP_PROJECT}" \
+        --quiet
+    else
+      echo "Error: A standalone Cloud Run service named '${FUNCTION_NAME}' already exists in '${REGION}' (not managed by Cloud Functions)." >&2
+      echo "Set FORCE_REPLACE=true to replace it, or override FUNCTION_NAME." >&2
+      exit 1
+    fi
+  fi
+}
+
+# Safe pre-flight check to avoid 409 conflicts when a prior deploy left an unhealthy function or orphaned Cloud Run service
+if fn_state=$(gcloud functions describe "${FUNCTION_NAME}" \
+  --gen2 \
+  --region="${REGION}" \
+  --project="${GCP_PROJECT}" \
+  --format="value(state)" 2>/dev/null); then
+  if [[ "${fn_state}" == "ACTIVE" ]]; then
+    echo "Existing Gen 2 function '${FUNCTION_NAME}' is ACTIVE; updating in place..."
+  else
+    echo "Existing Gen 2 function '${FUNCTION_NAME}' is in state '${fn_state}'; deleting before clean redeploy..."
+    gcloud functions delete "${FUNCTION_NAME}" \
+      --gen2 \
+      --region="${REGION}" \
+      --project="${GCP_PROJECT}" \
+      --quiet
+    cleanup_run_service_if_needed
+  fi
+else
+  cleanup_run_service_if_needed
 fi
 
 ENV_VARS="^@^GITHUB_OWNER=${GITHUB_OWNER}@GITHUB_REPO=${GITHUB_REPO}"

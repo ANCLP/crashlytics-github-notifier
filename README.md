@@ -37,13 +37,21 @@ Go (`1.22+`) Google Cloud Run function (2nd gen) and container image that listen
 
 ## Deploying
 
-### Option A: Cloud Run Function (2nd Gen) via `deploy.sh`
+### Option A: Cloud Run Function (2nd Gen) via `deploy.sh` / `deploy.ps1`
 
 Copy `.env.example` (for example `.env.my-app`), fill in `GCP_PROJECT`, `GITHUB_OWNER`, `GITHUB_REPO`, and `GITHUB_SECRET`, and run:
 
 ```bash
 ./deploy.sh .env.my-app
 ```
+
+On Windows PowerShell:
+
+```powershell
+.\deploy.ps1 .env.my-app
+```
+
+> **Safe redeploy behavior:** Both `deploy.sh` and `deploy.ps1` inspect the target before deploying. Healthy (`ACTIVE`) Gen 2 functions update in place, while failed functions or orphaned Cloud Run services (`goog-managed-by=cloudfunctions`) are cleaned up before redeploying. If a standalone Cloud Run service with the same name exists, pass `-ForceReplace` (PowerShell) or `FORCE_REPLACE=true` to replace it.
 
 Or pass environment variables inline:
 
