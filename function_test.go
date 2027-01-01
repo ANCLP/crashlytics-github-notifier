@@ -287,12 +287,13 @@ func TestHandleCrashlyticsAlert_QuotesAndLongTitleTruncation(t *testing.T) {
 	defer srv.Close()
 
 	cfg := Config{
-		GitHubOwner:      "example-org",
-		GitHubRepo:       "example-app",
-		GitHubToken:      "tok",
-		GitHubAPIBaseURL: srv.URL,
-		Labels:           []string{"bug", "crashlytics"},
-		TitlePrefix:      defaultTitlePrefix,
+		GitHubOwner:       "example-org",
+		GitHubRepo:        "example-app",
+		GitHubToken:       "tok",
+		GitHubAPIBaseURL:  srv.URL,
+		Labels:            []string{"bug", "crashlytics"},
+		TitlePrefix:       defaultTitlePrefix,
+		AllowedAlertTypes: parseAllowedAlertTypes(""),
 	}
 
 	longTitle := `Fatal Exception: "bad state" ` + strings.Repeat("a", 300)
@@ -474,4 +475,221 @@ func TestHandleCrashlyticsAlert_PubSubWrappedPayload(t *testing.T) {
 	if createdTitle != "[Crashlytics] PubSubWrappedCrash" {
 		t.Errorf("createdTitle = %q, want %q", createdTitle, "[Crashlytics] PubSubWrappedCrash")
 	}
+}
+
+func TestHandleCrashlyticsAlert_RegressionReopensClosedIssue(t *testing.T) {
+	var searchQuery string
+	var patchCalls atomic.Int32
+	var commentCalls atomic.Int32
+	var createCalls atomic.Int32
+	var patchPayload UpdateIssueRequest
+	var commentPayload CreateCommentRequest
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertGitHubHeaders(t, r, "tok")
+
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/search/issues":
+			searchQuery = r.URL.Query().Get("q")
+			_ = json.NewEncoder(w).Encode(GitHubSearchResponse{
+				TotalCount: 1,
+				Items: []GitHubIssue{
+					{
+						Number:  23,
+						Title:   "[crashlytics] RuntimeException - CalcNote Debug Test Fatal Crash",
+						HTMLURL: "https://github.com/example-org/example-app/issues/23",
+						State:   "closed",
+					},
+				},
+			})
+
+		case r.Method == http.MethodPatch && r.URL.Path == "/repos/example-org/example-app/issues/23":
+			patchCalls.Add(1)
+			if err := json.NewDecoder(r.Body).Decode(&patchPayload); err != nil {
+				t.Fatalf("decode patch payload: %v", err)
+			}
+			_ = json.NewEncoder(w).Encode(GitHubIssue{
+				Number:  23,
+				Title:   "[Crashlytics] RuntimeException - CalcNote Debug Test Fatal Crash",
+				HTMLURL: "https://github.com/example-org/example-app/issues/23",
+				State:   "open",
+			})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/example-org/example-app/issues/23/comments":
+			commentCalls.Add(1)
+			if err := json.NewDecoder(r.Body).Decode(&commentPayload); err != nil {
+				t.Fatalf("decode comment payload: %v", err)
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":1}`))
+
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/example-org/example-app/issues":
+			createCalls.Add(1)
+			t.Fatalf("did not expect new issue creation when closed issue exists")
+
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.String())
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("GITHUB_OWNER", "example-org")
+	t.Setenv("GITHUB_REPO", "example-app")
+	t.Setenv("GITHUB_TOKEN", "tok")
+	t.Setenv("GITHUB_API_BASE_URL", srv.URL)
+
+	ev := newTestCrashlyticsEvent(t, CrashlyticsIssue{
+		ID:         "reg-issue-1",
+		Title:      "RuntimeException - CalcNote Debug Test Fatal Crash",
+		Subtitle:   "CalculatorScreen.kt:649",
+		AppVersion: "2.6.0",
+	})
+	ev.SetExtension("alerttype", "crashlytics.regression")
+	ev.SetExtension("appid", "1:1006440114007:android:abc123")
+
+	if err := HandleCrashlyticsAlert(context.Background(), ev); err != nil {
+		t.Fatalf("HandleCrashlyticsAlert returned unexpected error: %v", err)
+	}
+
+	if strings.Contains(searchQuery, "is:open") {
+		t.Errorf("regression search query should search open and closed issues, got %q", searchQuery)
+	}
+	if patchCalls.Load() != 1 || patchPayload.State != "open" {
+		t.Errorf("patchCalls=%d state=%q, want 1 and open", patchCalls.Load(), patchPayload.State)
+	}
+	if commentCalls.Load() != 1 || !strings.Contains(commentPayload.Body, "2.6.0") || !strings.Contains(commentPayload.Body, "reg-issue-1") {
+		t.Errorf("unexpected regression comment calls=%d body=%q", commentCalls.Load(), commentPayload.Body)
+	}
+	if createCalls.Load() != 0 {
+		t.Errorf("createCalls = %d, want 0", createCalls.Load())
+	}
+}
+
+func TestHandleCrashlyticsAlert_RegressionCreatesWhenNoMatch(t *testing.T) {
+	var createCalls atomic.Int32
+	var createdBody string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/search/issues":
+			_ = json.NewEncoder(w).Encode(GitHubSearchResponse{TotalCount: 0})
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/example-org/example-app/issues":
+			createCalls.Add(1)
+			var req CreateIssueRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			createdBody = req.Body
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(GitHubIssue{Number: 55, State: "open"})
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.String())
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("GITHUB_OWNER", "example-org")
+	t.Setenv("GITHUB_REPO", "example-app")
+	t.Setenv("GITHUB_TOKEN", "tok")
+	t.Setenv("GITHUB_API_BASE_URL", srv.URL)
+
+	ev := cloudevents.NewEvent()
+	ev.SetID("reg-new-1")
+	ev.SetSource("//firebasealerts.googleapis.com/projects/test")
+	ev.SetType("google.firebase.firebasealerts.alerts.v1.published")
+	_ = ev.SetData(cloudevents.ApplicationJSON, FirebaseAlertData{
+		AlertType: "crashlytics.regression",
+		Payload: CrashlyticsPayload{
+			Type: "type.googleapis.com/google.events.firebase.firebasealerts.v1.CrashlyticsRegressionAlertPayload",
+			Issue: CrashlyticsIssue{
+				ID:         "reg-2",
+				Title:      "OutOfMemoryError",
+				Subtitle:   "BitmapLoader.kt:44",
+				AppVersion: "3.0.0",
+			},
+		},
+	})
+
+	if err := HandleCrashlyticsAlert(context.Background(), ev); err != nil {
+		t.Fatalf("HandleCrashlyticsAlert error: %v", err)
+	}
+	if createCalls.Load() != 1 {
+		t.Fatalf("createCalls = %d, want 1", createCalls.Load())
+	}
+	if !strings.Contains(createdBody, "crashlytics.regression") {
+		t.Errorf("expected Alert Type in created issue body, got:\n%s", createdBody)
+	}
+}
+
+func TestHandleCrashlyticsAlert_RegressionSkipsWhenOpenExists(t *testing.T) {
+	var patchCalls atomic.Int32
+	var createCalls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/search/issues":
+			_ = json.NewEncoder(w).Encode(GitHubSearchResponse{
+				TotalCount: 2,
+				Items: []GitHubIssue{
+					{Number: 11, Title: "[Crashlytics] Segfault", State: "closed"},
+					{Number: 12, Title: "[Crashlytics] Segfault", State: "open"},
+				},
+			})
+		case r.Method == http.MethodPatch:
+			patchCalls.Add(1)
+		case r.Method == http.MethodPost:
+			createCalls.Add(1)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("GITHUB_OWNER", "example-org")
+	t.Setenv("GITHUB_REPO", "example-app")
+	t.Setenv("GITHUB_TOKEN", "tok")
+	t.Setenv("GITHUB_API_BASE_URL", srv.URL)
+
+	ev := newTestCrashlyticsEvent(t, CrashlyticsIssue{ID: "seg-1", Title: "Segfault"})
+	ev.SetExtension("alerttype", "crashlytics.regression")
+
+	if err := HandleCrashlyticsAlert(context.Background(), ev); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if patchCalls.Load() != 0 || createCalls.Load() != 0 {
+		t.Fatalf("expected 0 patch and 0 create calls, got patch=%d create=%d", patchCalls.Load(), createCalls.Load())
+	}
+}
+
+func TestHandleCrashlyticsAlert_IgnoresUnconfiguredAndNonIssueAlerts(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatalf("expected no GitHub API calls, got %s %s", r.Method, r.URL.String())
+	}))
+	defer srv.Close()
+
+	t.Setenv("GITHUB_OWNER", "example-org")
+	t.Setenv("GITHUB_REPO", "example-app")
+	t.Setenv("GITHUB_TOKEN", "tok")
+	t.Setenv("GITHUB_API_BASE_URL", srv.URL)
+
+	t.Run("unconfigured alerttype", func(t *testing.T) {
+		ev := newTestCrashlyticsEvent(t, CrashlyticsIssue{ID: "v-1", Title: "Velocity"})
+		ev.SetExtension("alerttype", "crashlytics.velocity")
+
+		if err := HandleCrashlyticsAlert(context.Background(), ev); err != nil {
+			t.Fatalf("expected nil for unconfigured alerttype, got %v", err)
+		}
+	})
+
+	t.Run("wildcard non-issue alert without issue title", func(t *testing.T) {
+		t.Setenv("ALLOWED_ALERT_TYPES", "*")
+		ev := cloudevents.NewEvent()
+		ev.SetID("vel-1")
+		ev.SetSource("//firebasealerts.googleapis.com/projects/test")
+		ev.SetType("google.firebase.firebasealerts.alerts.v1.published")
+		ev.SetExtension("alerttype", "crashlytics.velocity")
+		_ = ev.SetData(cloudevents.ApplicationJSON, map[string]any{
+			"payload": map[string]any{"crashPercentage": 2.5},
+		})
+
+		if err := HandleCrashlyticsAlert(context.Background(), ev); err != nil {
+			t.Fatalf("expected nil for non-issue alert payload, got %v", err)
+		}
+	})
 }

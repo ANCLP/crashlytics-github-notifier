@@ -29,6 +29,7 @@ GITHUB_REPO="${GITHUB_REPO:-}"
 GITHUB_SECRET="${GITHUB_SECRET:-github-token:latest}"
 GITHUB_LABELS="${GITHUB_LABELS:-}"
 GITHUB_TITLE_PREFIX="${GITHUB_TITLE_PREFIX:-}"
+ALLOWED_ALERT_TYPES="${ALLOWED_ALERT_TYPES:-}"
 TRIGGER_SERVICE_ACCOUNT="${TRIGGER_SERVICE_ACCOUNT:-}"
 
 if [[ -z "${GCP_PROJECT}" ]]; then
@@ -88,6 +89,9 @@ fi
 if [[ -n "${GITHUB_TITLE_PREFIX}" ]]; then
   ENV_VARS="${ENV_VARS}@GITHUB_TITLE_PREFIX=${GITHUB_TITLE_PREFIX}"
 fi
+if [[ -n "${ALLOWED_ALERT_TYPES}" ]]; then
+  ENV_VARS="${ENV_VARS}@ALLOWED_ALERT_TYPES=${ALLOWED_ALERT_TYPES}"
+fi
 
 DEPLOY_ARGS=(
   "${FUNCTION_NAME}"
@@ -98,7 +102,13 @@ DEPLOY_ARGS=(
   --source=.
   --entry-point=HandleCrashlyticsAlert
   --trigger-event-filters="type=google.firebase.firebasealerts.alerts.v1.published"
-  --trigger-event-filters="alerttype=${ALERT_TYPE}"
+)
+
+if [[ -n "${ALERT_TYPE}" && "${ALERT_TYPE}" != "all" ]]; then
+  DEPLOY_ARGS+=(--trigger-event-filters="alerttype=${ALERT_TYPE}")
+fi
+
+DEPLOY_ARGS+=(
   --trigger-location="${TRIGGER_LOCATION}"
   --set-env-vars="${ENV_VARS}"
   --set-secrets="GITHUB_TOKEN=${GITHUB_SECRET}"

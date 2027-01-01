@@ -13,12 +13,13 @@ const (
 
 // Config holds runtime settings loaded from environment variables.
 type Config struct {
-	GitHubOwner      string
-	GitHubRepo       string
-	GitHubToken      string
-	GitHubAPIBaseURL string
-	Labels           []string
-	TitlePrefix      string
+	GitHubOwner       string
+	GitHubRepo        string
+	GitHubToken       string
+	GitHubAPIBaseURL  string
+	Labels            []string
+	TitlePrefix       string
+	AllowedAlertTypes map[string]struct{}
 }
 
 // LoadConfigFromEnv reads and validates required and optional configuration from environment variables.
@@ -51,32 +52,55 @@ func LoadConfigFromEnv() (Config, error) {
 		titlePrefix = defaultTitlePrefix
 	}
 
-	labels := parseLabels(os.Getenv("GITHUB_LABELS"))
+	labels := parseCSVList(os.Getenv("GITHUB_LABELS"), []string{"bug", "crashlytics"})
+	allowedTypes := parseAllowedAlertTypes(os.Getenv("ALLOWED_ALERT_TYPES"))
 
 	return Config{
-		GitHubOwner:      owner,
-		GitHubRepo:       repo,
-		GitHubToken:      token,
-		GitHubAPIBaseURL: baseURL,
-		Labels:           labels,
-		TitlePrefix:      titlePrefix,
+		GitHubOwner:       owner,
+		GitHubRepo:        repo,
+		GitHubToken:       token,
+		GitHubAPIBaseURL:  baseURL,
+		Labels:            labels,
+		TitlePrefix:       titlePrefix,
+		AllowedAlertTypes: allowedTypes,
 	}, nil
 }
 
-func parseLabels(raw string) []string {
+func parseCSVList(raw string, fallback []string) []string {
 	if strings.TrimSpace(raw) == "" {
-		return []string{"bug", "crashlytics"}
+		return fallback
 	}
 	parts := strings.Split(raw, ",")
-	labels := make([]string, 0, len(parts))
+	items := make([]string, 0, len(parts))
 	for _, part := range parts {
 		trimmed := strings.TrimSpace(part)
 		if trimmed != "" {
-			labels = append(labels, trimmed)
+			items = append(items, trimmed)
 		}
 	}
-	if len(labels) == 0 {
-		return []string{"bug", "crashlytics"}
+	if len(items) == 0 {
+		return fallback
 	}
-	return labels
+	return items
+}
+
+func parseAllowedAlertTypes(raw string) map[string]struct{} {
+	list := parseCSVList(raw, []string{"crashlytics.newFatalIssue", "crashlytics.regression"})
+	allowed := make(map[string]struct{}, len(list))
+	for _, item := range list {
+		allowed[item] = struct{}{}
+	}
+	return allowed
+}
+
+// IsAlertTypeAllowed reports whether an incoming Firebase alerttype should be processed.
+func (c Config) IsAlertTypeAllowed(alertType string) bool {
+	if len(c.AllowedAlertTypes) == 0 || alertType == "" {
+		return true
+	}
+	if _, ok := c.AllowedAlertTypes["*"]; ok {
+		return true
+	}
+	_, ok := c.AllowedAlertTypes[alertType]
+	return ok
 }

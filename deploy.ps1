@@ -87,6 +87,7 @@ $GitHubRepo            = Get-EnvOrDefault 'GITHUB_REPO'
 $GitHubSecret          = Get-EnvOrDefault 'GITHUB_SECRET' 'github-token:latest'
 $GitHubLabels          = Get-EnvOrDefault 'GITHUB_LABELS'
 $GitHubTitlePrefix     = Get-EnvOrDefault 'GITHUB_TITLE_PREFIX'
+$AllowedAlertTypes     = Get-EnvOrDefault 'ALLOWED_ALERT_TYPES'
 $TriggerServiceAccount = Get-EnvOrDefault 'TRIGGER_SERVICE_ACCOUNT'
 
 if (-not $GcpProject) {
@@ -154,6 +155,9 @@ if ($GitHubLabels) {
 if ($GitHubTitlePrefix) {
     $EnvVars += "@GITHUB_TITLE_PREFIX=$GitHubTitlePrefix"
 }
+if ($AllowedAlertTypes) {
+    $EnvVars += "@ALLOWED_ALERT_TYPES=$AllowedAlertTypes"
+}
 
 $DeployArgs = @(
     'functions', 'deploy', $FunctionName,
@@ -163,8 +167,14 @@ $DeployArgs = @(
     "--region=$Region",
     '--source=.',
     '--entry-point=HandleCrashlyticsAlert',
-    '--trigger-event-filters=type=google.firebase.firebasealerts.alerts.v1.published',
-    "--trigger-event-filters=alerttype=$AlertType",
+    '--trigger-event-filters=type=google.firebase.firebasealerts.alerts.v1.published'
+)
+
+if ($AlertType -and $AlertType -ne 'all') {
+    $DeployArgs += "--trigger-event-filters=alerttype=$AlertType"
+}
+
+$DeployArgs += @(
     "--trigger-location=$TriggerLocation",
     "--set-env-vars=$EnvVars",
     "--set-secrets=GITHUB_TOKEN=$GitHubSecret",

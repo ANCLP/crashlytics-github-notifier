@@ -4,6 +4,8 @@ package notifygit
 type FirebaseAlertData struct {
 	CreateTime string             `json:"createTime,omitempty"`
 	EndTime    string             `json:"endTime,omitempty"`
+	AlertType  string             `json:"alertType,omitempty"`
+	AppID      string             `json:"appId,omitempty"`
 	Payload    CrashlyticsPayload `json:"payload"`
 }
 
@@ -40,4 +42,14 @@ type CreateIssueRequest struct {
 	Title  string   `json:"title"`
 	Body   string   `json:"body"`
 	Labels []string `json:"labels,omitempty"`
+}
+
+// UpdateIssueRequest is the request payload for PATCH /repos/{owner}/{repo}/issues/{issue_number}.
+type UpdateIssueRequest struct {
+	State string `json:"state"`
+}
+
+// CreateCommentRequest is the request payload for POST /repos/{owner}/{repo}/issues/{issue_number}/comments.
+type CreateCommentRequest struct {
+	Body string `json:"body"`
 }

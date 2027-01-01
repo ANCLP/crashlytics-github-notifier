@@ -12,7 +12,11 @@ import (
 	"github.com/cloudevents/sdk-go/v2/event"
 )
 
-const maxGitHubTitleRunes = 256
+const (
+	maxGitHubTitleRunes = 256
+	alertTypeNewFatal   = "crashlytics.newFatalIssue"
+	alertTypeRegression = "crashlytics.regression"
+)
 
 func init() {
 	functions.CloudEvent("HandleCrashlyticsAlert", HandleCrashlyticsAlert)
@@ -31,27 +35,80 @@ func HandleCrashlyticsAlert(ctx context.Context, e event.Event) error {
 }
 
 func handleCrashlyticsAlert(ctx context.Context, e event.Event, cfg Config, ghClient *GitHubClient) error {
+	extAlertType := extensionString(e, "alerttype")
+	extAppID := extensionString(e, "appid")
+
+	slog.InfoContext(ctx, "received CloudEvent",
+		"event_id", e.ID(),
+		"event_type", e.Type(),
+		"event_source", e.Source(),
+		"alerttype", extAlertType,
+		"appid", extAppID,
+	)
+
 	alertData, err := parseFirebaseAlertData(e)
 	if err != nil {
 		return err
 	}
 
+	alertType := resolveAlertType(extAlertType, alertData)
+	appID := firstNonEmpty(extAppID, alertData.AppID)
+
+	if alertType != "" && !cfg.IsAlertTypeAllowed(alertType) {
+		slog.InfoContext(ctx, "ignoring unconfigured Firebase alert type",
+			"event_id", e.ID(),
+			"alerttype", alertType,
+			"appid", appID,
+		)
+		return nil
+	}
+
 	issue := alertData.Payload.Issue
 	if strings.TrimSpace(issue.Title) == "" {
+		if isNonIssueAlertType(alertType) {
+			slog.InfoContext(ctx, "ignoring non-issue Firebase alert without issue payload",
+				"event_id", e.ID(),
+				"alerttype", alertType,
+			)
+			return nil
+		}
 		return fmt.Errorf("missing Crashlytics issue title in event %q", e.ID())
 	}
 
 	targetTitle := formatIssueTitle(cfg.TitlePrefix, issue.Title)
+	isRegression := alertType == alertTypeRegression
 
-	existing, err := ghClient.FindOpenIssueByTitle(ctx, targetTitle)
+	existing, err := ghClient.FindIssueByTitle(ctx, targetTitle, isRegression)
 	if err != nil {
 		return fmt.Errorf("search existing GitHub issues: %w", err)
 	}
 	if existing != nil {
-		slog.InfoContext(ctx, "matching open GitHub issue already exists; skipping creation",
-			"issue_number", existing.Number,
-			"issue_url", existing.HTMLURL,
+		if strings.EqualFold(existing.State, "open") || !isRegression {
+			slog.InfoContext(ctx, "matching open GitHub issue already exists; skipping creation",
+				"issue_number", existing.Number,
+				"issue_url", existing.HTMLURL,
+				"crashlytics_issue_id", issue.ID,
+				"alerttype", alertType,
+				"repo", cfg.GitHubOwner+"/"+cfg.GitHubRepo,
+			)
+			return nil
+		}
+
+		reopened, err := ghClient.ReopenIssue(ctx, existing.Number)
+		if err != nil {
+			return err
+		}
+		if err := ghClient.AddIssueComment(ctx, reopened.Number, buildRegressionComment(issue, appID)); err != nil {
+			slog.WarnContext(ctx, "reopened GitHub issue but failed to post regression comment",
+				"issue_number", reopened.Number,
+				"error", err,
+			)
+		}
+		slog.InfoContext(ctx, "reopened closed GitHub issue for Crashlytics regression",
+			"issue_number", reopened.Number,
+			"issue_url", reopened.HTMLURL,
 			"crashlytics_issue_id", issue.ID,
+			"app_version", issue.AppVersion,
 			"repo", cfg.GitHubOwner+"/"+cfg.GitHubRepo,
 		)
 		return nil
@@ -59,7 +116,7 @@ func handleCrashlyticsAlert(ctx context.Context, e event.Event, cfg Config, ghCl
 
 	created, err := ghClient.CreateIssue(ctx, CreateIssueRequest{
 		Title:  targetTitle,
-		Body:   buildIssueBody(issue),
+		Body:   buildIssueBody(issue, alertType, appID),
 		Labels: cfg.Labels,
 	})
 	if err != nil {
@@ -71,6 +128,7 @@ func handleCrashlyticsAlert(ctx context.Context, e event.Event, cfg Config, ghCl
 		"issue_url", created.HTMLURL,
 		"crashlytics_issue_id", issue.ID,
 		"app_version", issue.AppVersion,
+		"alerttype", alertType,
 		"repo", cfg.GitHubOwner+"/"+cfg.GitHubRepo,
 	)
 	return nil
@@ -126,24 +184,14 @@ func formatIssueTitle(prefix, rawTitle string) string {
 	return string(runes[:maxGitHubTitleRunes-3]) + "..."
 }
 
-func buildIssueBody(issue CrashlyticsIssue) string {
-	subtitle := strings.TrimSpace(issue.Subtitle)
-	if subtitle == "" {
-		subtitle = "N/A"
-	}
+func buildIssueBody(issue CrashlyticsIssue, alertType, appID string) string {
+	subtitle := fallbackTrimmed(issue.Subtitle, "N/A")
+	appVersion := fallbackTrimmed(issue.AppVersion, "Unknown")
+	issueID := fallbackTrimmed(issue.ID, "N/A")
 
-	appVersion := strings.TrimSpace(issue.AppVersion)
-	if appVersion == "" {
-		appVersion = "Unknown"
-	}
-
-	issueID := strings.TrimSpace(issue.ID)
-	if issueID == "" {
-		issueID = "N/A"
-	}
-
-	return fmt.Sprintf(
-		"### Firebase Crashlytics Fatal Issue\n\n"+
+	var sb strings.Builder
+	fmt.Fprintf(&sb,
+		"### Firebase Crashlytics Issue\n\n"+
 			"- **Error:** %s\n"+
 			"- **Location:** `%s`\n"+
 			"- **First Seen Version:** `%s`\n"+
@@ -153,4 +201,80 @@ func buildIssueBody(issue CrashlyticsIssue) string {
 		appVersion,
 		issueID,
 	)
+	if alertType != "" {
+		fmt.Fprintf(&sb, "- **Alert Type:** `%s`\n", alertType)
+	}
+	if appID != "" {
+		fmt.Fprintf(&sb, "- **Firebase App ID:** `%s`\n", appID)
+	}
+	return sb.String()
+}
+
+func buildRegressionComment(issue CrashlyticsIssue, appID string) string {
+	appVersion := fallbackTrimmed(issue.AppVersion, "Unknown")
+	subtitle := fallbackTrimmed(issue.Subtitle, "N/A")
+	issueID := fallbackTrimmed(issue.ID, "N/A")
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb,
+		"Reopened automatically due to a **Firebase Crashlytics regression** alert.\n\n"+
+			"- **Regressed Version:** `%s`\n"+
+			"- **Location:** `%s`\n"+
+			"- **Crashlytics Issue ID:** `%s`\n",
+		appVersion,
+		subtitle,
+		issueID,
+	)
+	if appID != "" {
+		fmt.Fprintf(&sb, "- **Firebase App ID:** `%s`\n", appID)
+	}
+	return sb.String()
+}
+
+func extensionString(e event.Event, key string) string {
+	val, ok := e.Extensions()[key]
+	if !ok || val == nil {
+		return ""
+	}
+	return strings.TrimSpace(fmt.Sprint(val))
+}
+
+func resolveAlertType(extAlertType string, data FirebaseAlertData) string {
+	if t := firstNonEmpty(extAlertType, data.AlertType); t != "" {
+		return t
+	}
+	switch {
+	case strings.HasSuffix(data.Payload.Type, "CrashlyticsRegressionAlertPayload"):
+		return alertTypeRegression
+	case strings.HasSuffix(data.Payload.Type, "CrashlyticsNewFatalIssuePayload"):
+		return alertTypeNewFatal
+	case strings.HasSuffix(data.Payload.Type, "CrashlyticsNewAnrIssuePayload"):
+		return "crashlytics.newAnrIssue"
+	case strings.HasSuffix(data.Payload.Type, "CrashlyticsNewNonfatalIssuePayload"):
+		return "crashlytics.newNonfatalIssue"
+	default:
+		return ""
+	}
+}
+
+func isNonIssueAlertType(alertType string) bool {
+	return alertType == "crashlytics.velocity" ||
+		alertType == "crashlytics.stabilityDigest" ||
+		(alertType != "" && !strings.HasPrefix(alertType, "crashlytics."))
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func fallbackTrimmed(raw, fallback string) string {
+	if trimmed := strings.TrimSpace(raw); trimmed != "" {
+		return trimmed
+	}
+	return fallback
 }
