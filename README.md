@@ -68,7 +68,7 @@ On Windows PowerShell:
 .\deploy.ps1 .env.my-app
 ```
 
-To receive **both** `crashlytics.newFatalIssue` and `crashlytics.regression` on a single Eventarc trigger, set `ALERT_TYPE=all` in your `.env` file (this omits the Eventarc `alerttype` filter and lets `ALLOWED_ALERT_TYPES` filter inside the container).
+To receive **both** `crashlytics.newFatalIssue` and `crashlytics.regression` on a single Eventarc trigger, set `ALERT_TYPE=all` in your `.env` file (this uses `--trigger-event-filters-path-pattern="alerttype=crashlytics.*"` and lets `ALLOWED_ALERT_TYPES` filter inside the container; if your region/provider only allows exact `alerttype` filters, create one trigger per `alerttype`).
 
 > **Safe redeploy behavior:** Both `deploy.sh` and `deploy.ps1` inspect the target before deploying. Healthy (`ACTIVE`) Gen 2 functions update in place, while failed functions or orphaned Cloud Run services (`goog-managed-by=cloudfunctions`) are cleaned up before redeploying. If a standalone Cloud Run service with the same name exists, pass `-ForceReplace` (PowerShell) or `FORCE_REPLACE=true`.
 
@@ -88,14 +88,15 @@ Multi-arch images (`linux/amd64`, `linux/arm64`) are built via `.github/workflow
      --set-env-vars="GITHUB_OWNER=your-owner,GITHUB_REPO=your-repo" \
      --set-secrets="GITHUB_TOKEN=github-token:latest"
    ```
-2. Grant `roles/run.invoker` to your trigger service account on that same region, then create the Eventarc trigger in `--location=global` (omit `--event-filters="alerttype=..."` to receive both `newFatalIssue` and `regression`):
+2. Grant `roles/run.invoker` to your trigger service account on that same region, then create the Eventarc trigger in `--location=global` (`alerttype` is required by Eventarc for `google.firebase.firebasealerts.alerts.v1.published`; use `--event-filters-path-pattern="alerttype=crashlytics.*"` to receive both `newFatalIssue` and `regression`, or create separate exact `--event-filters="alerttype=..."` triggers):
    ```bash
    gcloud eventarc triggers create crashlytics-to-github \
      --location=global \
      --destination-run-service=crashlytics-github-notifier \
      --destination-run-region=us-central1 \
      --service-account=YOUR_TRIGGER_SA@YOUR_PROJECT_ID.iam.gserviceaccount.com \
-     --event-filters="type=google.firebase.firebasealerts.alerts.v1.published"
+     --event-filters="type=google.firebase.firebasealerts.alerts.v1.published" \
+     --event-filters-path-pattern="alerttype=crashlytics.*"
    ```
 
 ---

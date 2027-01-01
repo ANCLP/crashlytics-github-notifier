@@ -106,6 +106,8 @@ DEPLOY_ARGS=(
 
 if [[ -n "${ALERT_TYPE}" && "${ALERT_TYPE}" != "all" ]]; then
   DEPLOY_ARGS+=(--trigger-event-filters="alerttype=${ALERT_TYPE}")
+else
+  DEPLOY_ARGS+=(--trigger-event-filters-path-pattern="alerttype=crashlytics.*")
 fi
 
 DEPLOY_ARGS+=(

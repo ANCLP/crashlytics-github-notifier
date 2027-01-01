@@ -172,6 +172,8 @@ $DeployArgs = @(
 
 if ($AlertType -and $AlertType -ne 'all') {
     $DeployArgs += "--trigger-event-filters=alerttype=$AlertType"
+} else {
+    $DeployArgs += '--trigger-event-filters-path-pattern=alerttype=crashlytics.*'
 }
 
 $DeployArgs += @(
